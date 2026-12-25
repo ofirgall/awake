@@ -13,13 +13,6 @@ func caffeinate(seconds: Int, allowDisplaySleep: Bool) {
     #expect(durationPresets.map(durationTitle) == ["5 min", "15 min", "30 min", "1 h", "2 h", "5 h", "Indefinitely"])
 }
 
-@Test func remaining() {
-    #expect(remainingTitle(1) == "1 min remaining")
-    #expect(remainingTitle(299) == "5 min remaining")
-    #expect(remainingTitle(3600) == "1 h 0 min remaining")
-    #expect(remainingTitle(5400) == "1 h 30 min remaining")
-}
-
 @Test func pills() {
     #expect(durationPresets.map(durationPill) == ["5m", "15m", "30m", "1h", "2h", "5h", "∞"])
     #expect(batteryThresholds.map(thresholdPill) == ["Off", "10%", "20%", "30%", "50%"])

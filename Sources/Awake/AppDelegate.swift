@@ -21,19 +21,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let caffeinate = Caffeinate()
     private let battery = Battery()
     private var sleepSwitch = SleepSwitch()
+    private let model = AwakeModel()
     private var statusItem: NSStatusItem!
     /// End of the running activation, nil if it is indefinite or there is none.
     private var endDate: Date?
     private var endTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
-    private lazy var welcome = WelcomeWindow(actions: self)
+    private lazy var welcome = WelcomeWindow(model: model, actions: self)
+    private lazy var panel = ControlPanel(model: model, actions: self) { [weak self] in
+        self?.statusItem.button?.window
+    }
     private var iconCheck: Timer?
     /// When we created the status item. macOS takes a moment to place it.
     private var statusItemCreated = Date.distantPast
     /// The window opens by itself for a hidden icon only once per launch.
     private var reportedHiddenIcon = false
     private var lastIconReport = ""
-    private var sleepRuleInstalled: Bool?
     private var checkingSleepRule = false
 
     private var isActive: Bool { caffeinate.isRunning }
@@ -48,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         makeStatusItem()
+        refreshState()
 
         caffeinate.onExit = { [weak self] in self?.deactivate() }
         battery.onChange = { [weak self] in self?.checkBattery() }
@@ -65,6 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // For testing from a terminal: open -a Awake --args --activate
         if CommandLine.arguments.contains("--activate") {
             activate(seconds: defaults.integer(forKey: Key.defaultDuration))
+        }
+        // For testing from a terminal: open -a Awake --args --panel
+        if CommandLine.arguments.contains("--panel") {
+            // macOS places the icon a moment after we create it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                MainActor.assumeIsolated { self?.panel.show() }
+            }
         }
     }
 
@@ -111,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard startCaffeinate(seconds: seconds) else { return }
         schedule(end: seconds > 0 ? Date(timeIntervalSinceNow: TimeInterval(seconds)) : nil)
-        updateIcon()
+        activationChanged()
         if defaults.bool(forKey: Key.lidClosed) {
             disableSystemSleep()
         }
@@ -120,8 +131,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func deactivate() {
         caffeinate.stop()
         schedule(end: nil)
-        updateIcon()
+        activationChanged()
         restoreSystemSleep()
+    }
+
+    private func activationChanged() {
+        model.setActivation(isActive, end: endDate)
+        updateIcon()
     }
 
     /// We end a timed activation ourselves: `caffeinate -t` drops its assertion on time, but its process can exit
@@ -239,113 +255,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func iconClicked() {
         guard let event = NSApp.currentEvent else { return }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            // Attached only while open, so that a left-click stays ours.
-            statusItem.menu = makeMenu()
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
-        } else if isActive {
-            deactivate()
+            panel.toggle()
         } else {
-            activate(seconds: defaults.integer(forKey: Key.defaultDuration))
+            panel.close()
+            toggleActivation()
         }
     }
 
-    // MARK: - Menu
-
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-
-        if isActive {
-            let status = endDate.map { remainingTitle($0.timeIntervalSinceNow) } ?? "Active indefinitely"
-            menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
-            menu.addItem(item("Deactivate", #selector(deactivateChosen)))
-            menu.addItem(.separator())
-        }
-
-        menu.addItem(submenu("Activate for", durationPresets.map {
-            item(durationTitle($0), #selector(durationChosen), value: $0)
-        }))
-        let defaultDuration = defaults.integer(forKey: Key.defaultDuration)
-        menu.addItem(submenu("Default duration", durationPresets.map {
-            item(durationTitle($0), #selector(defaultDurationChosen), value: $0, checked: $0 == defaultDuration)
-        }))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Allow display sleep", #selector(allowDisplaySleepToggled),
-                          checked: defaults.bool(forKey: Key.allowDisplaySleep)))
-        menu.addItem(item("Keep awake with lid closed", #selector(lidClosedToggled),
-                          checked: defaults.bool(forKey: Key.lidClosed)))
-        let threshold = defaults.integer(forKey: Key.batteryThreshold)
-        menu.addItem(submenu("Battery threshold", batteryThresholds.map {
-            item($0 == 0 ? "Off" : "\($0)%", #selector(thresholdChosen), value: $0, checked: $0 == threshold)
-        }))
-        let login = item("Start at login", #selector(startAtLoginToggled))
-        switch SMAppService.mainApp.status {
-        case .enabled: login.state = .on
-        case .requiresApproval: login.state = .mixed
-        default: login.state = .off
-        }
-        menu.addItem(login)
-        menu.addItem(.separator())
-
-        menu.addItem(item("Welcome…", #selector(showWelcome)))
-        menu.addItem(NSMenuItem(title: "Quit Awake", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
-        return menu
-    }
-
-    private func item(_ title: String, _ action: Selector, value: Int? = nil, checked: Bool = false) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        item.tag = value ?? 0
-        item.state = checked ? .on : .off
-        return item
-    }
-
-    private func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
-        let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        parent.submenu = NSMenu()
-        items.forEach { parent.submenu?.addItem($0) }
-        return parent
-    }
-
-    @objc private func deactivateChosen() {
-        deactivate()
-    }
-
-    @objc private func durationChosen(_ sender: NSMenuItem) {
-        activate(seconds: sender.tag)
-    }
-
-    @objc private func defaultDurationChosen(_ sender: NSMenuItem) {
-        defaults.set(sender.tag, forKey: Key.defaultDuration)
-    }
-
-    @objc private func allowDisplaySleepToggled() {
-        defaults.set(!defaults.bool(forKey: Key.allowDisplaySleep), forKey: Key.allowDisplaySleep)
-        // Restart with the time that is left, so the change applies to the running activation.
-        if isActive {
-            let left = endDate.map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) } ?? 0
-            if !startCaffeinate(seconds: left) { deactivate() }
-        }
-    }
-
-    @objc private func lidClosedToggled() {
-        setLidClosed(!defaults.bool(forKey: Key.lidClosed))
-    }
-
-    @objc private func thresholdChosen(_ sender: NSMenuItem) {
-        setBatteryThreshold(sender.tag)
-    }
-
-    @objc private func startAtLoginToggled() {
-        toggleStartAtLogin()
-    }
-
-    // MARK: - Welcome window
-
-    @objc private func showWelcome() {
-        welcome.show()
-    }
+    // MARK: - State
 
     /// `sudo` can take a moment, so it runs off the main thread and the window catches up.
     private func checkSleepRule() {
@@ -357,10 +274,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.checkingSleepRule = false
-                    if self.sleepRuleInstalled != installed {
-                        self.sleepRuleInstalled = installed
+                    if self.model.sleepRuleInstalled != installed {
+                        self.model.set(\.sleepRuleInstalled, installed)
                         log.notice("lid-closed permission installed=\(installed)")
-                        self.welcome.refresh()
                     }
                 }
             }
@@ -378,6 +294,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func runAlert(_ title: String, _ text: String) {
+        // The floating panel would cover the alert.
+        panel.close()
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
@@ -386,21 +304,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// The settings, shared by the menu and the welcome window.
-extension AppDelegate: WelcomeActions {
-    func welcomeState() -> WelcomeState {
+/// Everything the control panel and the welcome window do.
+extension AppDelegate: AwakeActions {
+    func refreshState() {
         checkSleepRule()
-        return WelcomeState(
-            icon: Date().timeIntervalSince(statusItemCreated) < 2.5 ? nil : currentIconVisibility(),
-            menuBarAutoHides: defaults.bool(forKey: "_HIHideMenuBar"),
-            sleepRuleInstalled: sleepRuleInstalled,
-            login: SMAppService.mainApp.status,
-            lidClosed: defaults.bool(forKey: Key.lidClosed),
-            batteryThreshold: defaults.integer(forKey: Key.batteryThreshold))
+        model.set(\.defaultDuration, defaults.integer(forKey: Key.defaultDuration))
+        model.set(\.allowDisplaySleep, defaults.bool(forKey: Key.allowDisplaySleep))
+        model.set(\.lidClosed, defaults.bool(forKey: Key.lidClosed))
+        model.set(\.batteryThreshold, defaults.integer(forKey: Key.batteryThreshold))
+        model.set(\.login, SMAppService.mainApp.status)
+        model.set(\.menuBarAutoHides, defaults.bool(forKey: "_HIHideMenuBar"))
+        model.set(\.icon, Date().timeIntervalSince(statusItemCreated) < 2.5 ? nil : currentIconVisibility())
+    }
+
+    func toggleActivation() {
+        if isActive {
+            deactivate()
+        } else {
+            activate(seconds: defaults.integer(forKey: Key.defaultDuration))
+        }
+    }
+
+    func setDefaultDuration(_ seconds: Int) {
+        defaults.set(seconds, forKey: Key.defaultDuration)
+        model.set(\.defaultDuration, seconds)
+        // A running activation restarts with the new duration.
+        if isActive { activate(seconds: seconds) }
+    }
+
+    func setAllowDisplaySleep(_ allowed: Bool) {
+        defaults.set(allowed, forKey: Key.allowDisplaySleep)
+        model.set(\.allowDisplaySleep, allowed)
+        // Restart with the time that is left, so the change applies to the running activation.
+        if isActive {
+            let left = endDate.map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) } ?? 0
+            if !startCaffeinate(seconds: left) { deactivate() }
+        }
+    }
+
+    func showWelcome() {
+        panel.close()
+        welcome.show()
+    }
+
+    func quit() {
+        NSApp.terminate(nil)
     }
 
     func setLidClosed(_ enabled: Bool) {
         defaults.set(enabled, forKey: Key.lidClosed)
+        model.set(\.lidClosed, enabled)
         if isActive {
             if enabled {
                 disableSystemSleep()
@@ -408,13 +361,12 @@ extension AppDelegate: WelcomeActions {
                 restoreSystemSleep()
             }
         }
-        welcome.refresh()
     }
 
     func setBatteryThreshold(_ percent: Int) {
         defaults.set(percent, forKey: Key.batteryThreshold)
+        model.set(\.batteryThreshold, percent)
         checkBattery()
-        welcome.refresh()
     }
 
     func toggleStartAtLogin() {
@@ -428,7 +380,7 @@ extension AppDelegate: WelcomeActions {
         } catch {
             showAlert("Could not change the login item", error.localizedDescription)
         }
-        welcome.refresh()
+        model.set(\.login, service.status)
     }
 
     func openMenuBarSettings() {

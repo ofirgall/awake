@@ -14,12 +14,6 @@ func durationTitle(_ seconds: Int) -> String {
     return "\(seconds / 60) min"
 }
 
-func remainingTitle(_ seconds: Double) -> String {
-    let minutes = max(1, Int((seconds / 60).rounded(.up)))
-    let time = minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
-    return "\(time) remaining"
-}
-
 /// Short label of a duration preset, for the panel's pills.
 func durationPill(_ seconds: Int) -> String {
     if seconds == 0 { return "∞" }

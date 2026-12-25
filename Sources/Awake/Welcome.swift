@@ -1,28 +1,6 @@
 import AppKit
+import Combine
 import ServiceManagement
-
-/// What the welcome window shows.
-struct WelcomeState {
-    /// Nil while macOS is still placing the item.
-    var icon: IconVisibility?
-    var menuBarAutoHides: Bool
-    /// Nil until the first check is done.
-    var sleepRuleInstalled: Bool?
-    var login: SMAppService.Status
-    var lidClosed: Bool
-    var batteryThreshold: Int
-}
-
-/// What the welcome window asks of the app.
-@MainActor
-protocol WelcomeActions: AnyObject {
-    func welcomeState() -> WelcomeState
-    func setLidClosed(_ enabled: Bool)
-    func setBatteryThreshold(_ percent: Int)
-    func toggleStartAtLogin()
-    func openMenuBarSettings()
-    func moveIconRight()
-}
 
 /// An accessory app has no main menu, so the window handles its closing keys itself.
 private final class ClosableWindow: NSWindow {
@@ -118,7 +96,9 @@ private final class Row {
 /// The first-run window: a live checklist of everything Awake needs.
 @MainActor
 final class WelcomeWindow: NSObject, NSWindowDelegate {
-    private unowned let actions: WelcomeActions
+    private let model: AwakeModel
+    private unowned let actions: AwakeActions
+    private var changes: AnyCancellable?
     private(set) var window: NSWindow?
     private var timer: Timer?
 
@@ -148,9 +128,13 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
         return box
     }()
 
-    init(actions: WelcomeActions) {
+    init(model: AwakeModel, actions: AwakeActions) {
+        self.model = model
         self.actions = actions
         super.init()
+        // The model announces a change before it happens, hence later.
+        changes = model.objectWillChange.receive(on: DispatchQueue.main)
+            .sink { [weak self] in MainActor.assumeIsolated { self?.render(force: false) } }
     }
 
     /// Brings the window to the front. The app stays an accessory, without a Dock icon.
@@ -158,7 +142,8 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
         let window = self.window ?? makeWindow()
         let wasVisible = window.isVisible
         self.window = window
-        refresh(force: true)
+        actions.refreshState()
+        render(force: true)
         if !wasVisible {
             window.center()
         }
@@ -172,8 +157,10 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
         startTimer()
     }
 
-    func refresh() {
-        refresh(force: false)
+    private func refresh() {
+        guard window?.isVisible == true else { return }
+        actions.refreshState()
+        render(force: false)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -196,9 +183,9 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
 
     // MARK: - Content
 
-    private func refresh(force: Bool) {
+    private func render(force: Bool) {
         guard let window, force || window.isVisible else { return }
-        let state = actions.welcomeState()
+        let state = model
 
         switch state.icon {
         case .visible:
@@ -330,7 +317,7 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
         done.keyEquivalent = "\r"
         done.widthAnchor.constraint(equalToConstant: 160).isActive = true
         let footer = stack(.vertical, spacing: 10, [
-            label("Click the cup to start or stop. Right-click it for durations and settings.", size: 11.5,
+            label("Click the cup to start or stop. Right-click it for the control panel.", size: 11.5,
                   color: .secondaryLabelColor),
             done,
         ])
