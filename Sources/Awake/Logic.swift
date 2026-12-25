@@ -20,6 +20,29 @@ func remainingTitle(_ seconds: Double) -> String {
     return "\(time) remaining"
 }
 
+/// Short label of a duration preset, for the panel's pills.
+func durationPill(_ seconds: Int) -> String {
+    if seconds == 0 { return "∞" }
+    if seconds % 3600 == 0 { return "\(seconds / 3600)h" }
+    return "\(seconds / 60)m"
+}
+
+func thresholdPill(_ percent: Int) -> String {
+    percent == 0 ? "Off" : "\(percent)%"
+}
+
+/// The panel's status line. `secondsLeft` is nil for an indefinite activation.
+func statusLine(active: Bool, secondsLeft: Double?) -> String {
+    guard active else { return "Off" }
+    guard let secondsLeft else { return "Awake · indefinitely" }
+    let seconds = max(1, Int(secondsLeft.rounded(.up)))
+    if seconds < 60 { return "Awake · \(seconds)s left" }
+    let minutes = (seconds + 59) / 60
+    if minutes < 60 { return "Awake · \(minutes)m left" }
+    let rest = minutes % 60
+    return "Awake · \(minutes / 60)h\(rest == 0 ? "" : " \(rest)m") left"
+}
+
 /// `-w` ties the assertion to our process, so macOS drops it even if we are killed.
 func caffeinateArguments(seconds: Int, allowDisplaySleep: Bool, pid: Int32) -> [String] {
     var arguments = [allowDisplaySleep ? "-i" : "-di", "-w", String(pid)]
@@ -85,4 +108,31 @@ func iconVisibility(itemVisible: Bool, window: CGRect?, onScreen: Bool, screens:
     if let edge = screen.rightOfNotch, window.minX < edge { return .behindNotch }
     if window.minY >= screen.frame.maxY - 1 { return menuBarAutoHides ? .visible : .hidden }
     return onScreen ? .visible : .hidden
+}
+
+struct PanelScreen {
+    var frame: CGRect
+    /// The frame without the menu bar and the Dock.
+    var visibleFrame: CGRect
+    /// Left edge of the menu-bar area right of the notch, nil without a notch.
+    var rightOfNotch: CGFloat?
+}
+
+/// Where the top-left corner of the control panel goes: centered under the icon, or in the top-right corner of the
+/// `main` screen if the icon is not drawn anywhere (no window, off every screen or behind the notch).
+func panelTopLeft(width: CGFloat, icon: CGRect?, screens: [PanelScreen], main: Int,
+                  gap: CGFloat = 6, margin: CGFloat = 8) -> CGPoint {
+    // As in `iconVisibility`: the icon's window touches the top edge of its screen, from below or from above.
+    if let icon, icon.width > 0, let screen = screens.first(where: {
+        icon.midX >= $0.frame.minX && icon.midX <= $0.frame.maxX
+            && icon.minY <= $0.frame.maxY + 1 && icon.maxY >= $0.frame.maxY - 1
+    }), icon.minX >= (screen.rightOfNotch ?? screen.frame.minX) {
+        let visible = screen.visibleFrame
+        let x = min(max(icon.midX - width / 2, visible.minX + margin), visible.maxX - width - margin)
+        // A menu bar that hides itself leaves the icon above the screen.
+        return CGPoint(x: x.rounded(), y: min(icon.minY, visible.maxY) - gap)
+    }
+    guard screens.indices.contains(main) else { return .zero }
+    let visible = screens[main].visibleFrame
+    return CGPoint(x: visible.maxX - width - margin, y: visible.maxY - gap)
 }
