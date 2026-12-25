@@ -1,6 +1,10 @@
 APP := build/Awake.app
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo 0)
 
+# Without Xcode, SwiftPM only sometimes finds the swift-testing macro plugin, so name it explicitly.
+TESTING_PLUGINS := $(shell xcode-select -p)/usr/lib/swift/host/plugins/testing
+TEST_FLAGS := $(if $(wildcard $(TESTING_PLUGINS)),-Xswiftc -plugin-path -Xswiftc $(TESTING_PLUGINS))
+
 .PHONY: build bundle install test clean
 
 build:
@@ -18,7 +22,7 @@ install: bundle
 	ditto $(APP) /Applications/Awake.app
 
 test:
-	swift test
+	swift test $(TEST_FLAGS)
 
 clean:
 	rm -rf .build build
