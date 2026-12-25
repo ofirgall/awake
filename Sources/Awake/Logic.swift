@@ -1,3 +1,5 @@
+import CoreGraphics
+
 // Pure decisions, kept free of AppKit and system calls so they can be unit-tested.
 
 /// Duration presets of the menu, in seconds. 0 means indefinitely.
@@ -38,4 +40,49 @@ func parseSleepDisabled(_ pmsetOutput: String) -> Bool {
     pmsetOutput.split(separator: "\n").contains { line in
         line.split(whereSeparator: \.isWhitespace) == ["SleepDisabled", "1"]
     }
+}
+
+/// The only commands Awake runs as root, as the sudoers rule names them.
+let sleepRuleCommands = "(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1"
+
+/// The line that belongs in `/etc/sudoers.d/awake-pmset`.
+func sleepRule(user: String) -> String {
+    "\(user) ALL=\(sleepRuleCommands)"
+}
+
+/// Whether the output of `sudo -n -l` lists exactly our rule.
+func parseSleepRule(_ sudoListing: String) -> Bool {
+    sudoListing.split(separator: "\n").contains { line in
+        line.split(whereSeparator: \.isWhitespace).joined(separator: " ") == sleepRuleCommands
+    }
+}
+
+/// Where the menu-bar icon ended up.
+enum IconVisibility: String {
+    case visible
+    /// The menu bar ran out of room, so the icon is under or left of the notch, where macOS does not draw it.
+    case behindNotch
+    /// macOS does not show it for another reason, such as "Allow in the Menu Bar" being off.
+    case hidden
+}
+
+struct ScreenGeometry {
+    var frame: CGRect
+    /// Left edge of the menu-bar area right of the notch, nil without a notch.
+    var rightOfNotch: CGFloat?
+}
+
+/// Judges the frame of the status item's window. With the menu bar away (auto-hide, full screen) the window sits
+/// just above its screen and is occluded, so only its horizontal position says something then.
+func iconVisibility(itemVisible: Bool, window: CGRect?, onScreen: Bool, screens: [ScreenGeometry],
+                    menuBarAutoHides: Bool) -> IconVisibility {
+    guard itemVisible, let window, window.width > 0 else { return .hidden }
+    // The window belongs to the screen whose top edge it touches, from below or from above.
+    guard let screen = screens.first(where: {
+        window.midX >= $0.frame.minX && window.midX <= $0.frame.maxX
+            && window.minY <= $0.frame.maxY + 1 && window.maxY >= $0.frame.maxY - 1
+    }) else { return .hidden }
+    if let edge = screen.rightOfNotch, window.minX < edge { return .behindNotch }
+    if window.minY >= screen.frame.maxY - 1 { return menuBarAutoHides ? .visible : .hidden }
+    return onScreen ? .visible : .hidden
 }

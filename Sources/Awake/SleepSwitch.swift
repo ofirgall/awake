@@ -39,6 +39,12 @@ struct SleepSwitch {
     }
 }
 
+/// Whether the sudoers rule for the two commands above is installed. Never asks for a password.
+func hasSleepRule() -> Bool {
+    let result = run("/usr/bin/sudo", ["-n", "-l"])
+    return result.status == 0 && parseSleepRule(result.output)
+}
+
 /// Runs a short command and waits for it, without spinning the run loop (which `waitUntilExit` does, letting clicks
 /// and timers re-enter the caller).
 private func run(_ path: String, _ arguments: [String]) -> (status: Int32, output: String) {

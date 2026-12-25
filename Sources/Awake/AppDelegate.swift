@@ -1,11 +1,18 @@
 import AppKit
+import os
 import ServiceManagement
+
+private let log = Logger(subsystem: "com.ofirgall.awake", category: "onboarding")
+
+/// Names the status item, so that macOS keeps its position under a key we know.
+private let statusItemName = "awake"
 
 private enum Key {
     static let defaultDuration = "defaultDuration"
     static let allowDisplaySleep = "allowDisplaySleep"
     static let lidClosed = "lidClosed"
     static let batteryThreshold = "batteryThreshold"
+    static let welcomeShown = "welcomeShown"
 }
 
 @MainActor
@@ -19,6 +26,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var endDate: Date?
     private var endTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
+    private lazy var welcome = WelcomeWindow(actions: self)
+    private var iconCheck: Timer?
+    /// When we created the status item. macOS takes a moment to place it.
+    private var statusItemCreated = Date.distantPast
+    /// The window opens by itself for a hidden icon only once per launch.
+    private var reportedHiddenIcon = false
+    private var lastIconReport = ""
+    private var sleepRuleInstalled: Bool?
+    private var checkingSleepRule = false
 
     private var isActive: Bool { caffeinate.isRunning }
 
@@ -31,20 +47,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showAlert("System sleep is still disabled", "Awake could not restore it.\n\n\(error)")
         }
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(iconClicked)
-        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        updateIcon()
+        makeStatusItem()
 
         caffeinate.onExit = { [weak self] in self?.deactivate() }
         battery.onChange = { [weak self] in self?.checkBattery() }
         battery.startMonitoring()
 
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        scheduleIconCheck()
+        if !defaults.bool(forKey: Key.welcomeShown) {
+            defaults.set(true, forKey: Key.welcomeShown)
+            showWelcome()
+        }
+
         // For testing from a terminal: open -a Awake --args --activate
         if CommandLine.arguments.contains("--activate") {
             activate(seconds: defaults.integer(forKey: Key.defaultDuration))
         }
+    }
+
+    /// Opening Awake again while it runs (Finder, Raycast, `open -a`) shows the welcome window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showWelcome()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -142,6 +169,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Status item
 
+    private func makeStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        // Name it before it replaces an old item: releasing that one erases the saved position of the name.
+        item.autosaveName = statusItemName
+        statusItem = item
+        statusItemCreated = Date()
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(iconClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        updateIcon()
+    }
+
+    /// Reads where the icon is, and logs it when that changes.
+    private func currentIconVisibility() -> IconVisibility {
+        let window = statusItem.button?.window
+        let onScreen = window?.occlusionState.contains(.visible) ?? false
+        let screens = NSScreen.screens.map {
+            ScreenGeometry(frame: $0.frame, rightOfNotch: $0.auxiliaryTopRightArea?.minX)
+        }
+        let autoHides = defaults.bool(forKey: "_HIHideMenuBar")
+        let visibility = iconVisibility(
+            itemVisible: statusItem.isVisible, window: window?.frame, onScreen: onScreen, screens: screens,
+            menuBarAutoHides: autoHides)
+        let report = "icon \(visibility.rawValue): isVisible=\(statusItem.isVisible) "
+            + "frame=\(window.map { NSStringFromRect($0.frame) } ?? "nil") occlusionVisible=\(onScreen) "
+            + "menuBarAutoHides=\(autoHides) screens="
+            + screens.map { "\(NSStringFromRect($0.frame)) rightOfNotch=\($0.rightOfNotch ?? -1)" }.joined(separator: ", ")
+        if report != lastIconReport {
+            lastIconReport = report
+            log.notice("\(report, privacy: .public)")
+        }
+        return visibility
+    }
+
+    /// macOS places the item a moment after we create it, so look a few seconds later.
+    private func scheduleIconCheck() {
+        iconCheck?.invalidate()
+        let timer = Timer(timeInterval: 3, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkIcon() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        iconCheck = timer
+    }
+
+    private func checkIcon() {
+        // Nothing is on screen while it is locked or asleep, so the answer would mean nothing.
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        if session?["CGSSessionScreenIsLocked"] as? Bool == true || CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+            scheduleIconCheck()
+            return
+        }
+        guard currentIconVisibility() != .visible, !reportedHiddenIcon else { return }
+        reportedHiddenIcon = true
+        showWelcome()
+    }
+
+    @objc private func screensChanged() {
+        scheduleIconCheck()
+    }
+
     private func updateIcon() {
         let image = NSImage(systemSymbolName: isActive ? "cup.and.saucer.fill" : "cup.and.saucer",
                             accessibilityDescription: isActive ? "Awake: active" : "Awake: inactive")
@@ -201,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(login)
         menu.addItem(.separator())
 
+        menu.addItem(item("Welcome…", #selector(showWelcome)))
         menu.addItem(NSMenuItem(title: "Quit Awake", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
         return menu
     }
@@ -242,31 +330,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func lidClosedToggled() {
-        let enabled = !defaults.bool(forKey: Key.lidClosed)
-        defaults.set(enabled, forKey: Key.lidClosed)
-        guard isActive else { return }
-        if enabled {
-            disableSystemSleep()
-        } else {
-            restoreSystemSleep()
-        }
+        setLidClosed(!defaults.bool(forKey: Key.lidClosed))
     }
 
     @objc private func thresholdChosen(_ sender: NSMenuItem) {
-        defaults.set(sender.tag, forKey: Key.batteryThreshold)
-        checkBattery()
+        setBatteryThreshold(sender.tag)
     }
 
     @objc private func startAtLoginToggled() {
-        let service = SMAppService.mainApp
-        do {
-            switch service.status {
-            case .enabled: try service.unregister()
-            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
-            default: try service.register()
+        toggleStartAtLogin()
+    }
+
+    // MARK: - Welcome window
+
+    @objc private func showWelcome() {
+        welcome.show()
+    }
+
+    /// `sudo` can take a moment, so it runs off the main thread and the window catches up.
+    private func checkSleepRule() {
+        guard !checkingSleepRule else { return }
+        checkingSleepRule = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let installed = hasSleepRule()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.checkingSleepRule = false
+                    if self.sleepRuleInstalled != installed {
+                        self.sleepRuleInstalled = installed
+                        log.notice("lid-closed permission installed=\(installed)")
+                        self.welcome.refresh()
+                    }
+                }
             }
-        } catch {
-            showAlert("Could not change the login item", error.localizedDescription)
         }
     }
 
@@ -286,5 +383,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = text
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
+    }
+}
+
+/// The settings, shared by the menu and the welcome window.
+extension AppDelegate: WelcomeActions {
+    func welcomeState() -> WelcomeState {
+        checkSleepRule()
+        return WelcomeState(
+            icon: Date().timeIntervalSince(statusItemCreated) < 2.5 ? nil : currentIconVisibility(),
+            menuBarAutoHides: defaults.bool(forKey: "_HIHideMenuBar"),
+            sleepRuleInstalled: sleepRuleInstalled,
+            login: SMAppService.mainApp.status,
+            lidClosed: defaults.bool(forKey: Key.lidClosed),
+            batteryThreshold: defaults.integer(forKey: Key.batteryThreshold))
+    }
+
+    func setLidClosed(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Key.lidClosed)
+        if isActive {
+            if enabled {
+                disableSystemSleep()
+            } else {
+                restoreSystemSleep()
+            }
+        }
+        welcome.refresh()
+    }
+
+    func setBatteryThreshold(_ percent: Int) {
+        defaults.set(percent, forKey: Key.batteryThreshold)
+        checkBattery()
+        welcome.refresh()
+    }
+
+    func toggleStartAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default: try service.register()
+            }
+        } catch {
+            showAlert("Could not change the login item", error.localizedDescription)
+        }
+        welcome.refresh()
+    }
+
+    func openMenuBarSettings() {
+        // The pane is called Menu Bar since macOS 26, and still has the Control Center identifier.
+        if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Asks for the rightmost free position, which pushes another item off instead of ours.
+    func moveIconRight() {
+        NSStatusBar.system.removeStatusItem(statusItem)
+        let position = "NSStatusItem Preferred Position \(statusItemName)"
+        defaults.set(0, forKey: position)
+        makeStatusItem()
+        // Saved again for the next launch, after the old item is gone.
+        DispatchQueue.main.async { [defaults] in defaults.set(0, forKey: position) }
+        log.notice("asked for the rightmost position")
     }
 }
