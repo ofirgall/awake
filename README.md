@@ -5,6 +5,9 @@ A small macOS menu-bar app that keeps the Mac awake, optionally with the lid clo
 The design and behavior follow [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake) by Marcel Dierkes
 (MIT). Awake is a Swift rewrite that builds with the Command Line Tools alone.
 
+The look of the control panel is adapted from Burnrate by Tom Weiss (MIT, © 2026 Tom Weiss): its panel shell, its
+capsule pickers and its keep-awake button.
+
 ## Install
 
 Needs macOS 13 or later and the Command Line Tools (no Xcode).
@@ -19,7 +22,7 @@ Quit and reopen a running Awake to pick up a new build. It does not update itsel
 ## First launch
 
 On first launch Awake opens a welcome window. To get it back, open Awake again (Finder, Spotlight, Raycast or
-`open -a Awake`), or pick "Welcome…" in the menu. It shows each item's status, updated while it is open:
+`open -a Awake`), or pick "Welcome…" in the control panel. It shows each item's status, updated while it is open:
 
 | Item | What you can do |
 | --- | --- |
@@ -50,8 +53,14 @@ log show --last 10m --predicate 'process == "Awake" && subsystem == "com.ofirgal
 ## Use
 
 - Left-click the cup: start or stop, for the default duration.
-- Right-click or Ctrl-click: the menu, with other durations, the default duration and the settings below.
+- Right-click or Ctrl-click: the control panel under the cup. A click outside it, Escape or another click on the cup
+  closes it.
 - A full cup means Awake is active.
+
+The panel shows the state and the time left, and has a Start/Stop button. Picking a duration makes it the default for
+a left-click, and restarts a running activation with it. Below are the settings, "Welcome…" and "Quit". The panel is
+violet while Awake is off and green while it is on. If the cup is behind the notch, the panel opens in the top-right
+corner of the screen.
 
 | Setting | Effect |
 | --- | --- |
