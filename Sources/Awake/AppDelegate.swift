@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     /// End of the running activation, nil if it is indefinite or there is none.
     private var endDate: Date?
+    private var endTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
 
     private var isActive: Bool { caffeinate.isRunning }
@@ -82,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard startCaffeinate(seconds: seconds) else { return }
-        endDate = seconds > 0 ? Date(timeIntervalSinceNow: TimeInterval(seconds)) : nil
+        schedule(end: seconds > 0 ? Date(timeIntervalSinceNow: TimeInterval(seconds)) : nil)
         updateIcon()
         if defaults.bool(forKey: Key.lidClosed) {
             disableSystemSleep()
@@ -91,9 +92,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func deactivate() {
         caffeinate.stop()
-        endDate = nil
+        schedule(end: nil)
         updateIcon()
         restoreSystemSleep()
+    }
+
+    /// We end a timed activation ourselves: `caffeinate -t` drops its assertion on time, but its process can exit
+    /// several seconds late.
+    private func schedule(end: Date?) {
+        endTimer?.invalidate()
+        endTimer = nil
+        endDate = end
+        guard let end else { return }
+        let timer = Timer(fire: end, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.deactivate() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        endTimer = timer
     }
 
     private func startCaffeinate(seconds: Int) -> Bool {
