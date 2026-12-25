@@ -16,6 +16,37 @@ make test
 
 Quit and reopen a running Awake to pick up a new build. It does not update itself.
 
+## First launch
+
+On first launch Awake opens a welcome window. To get it back, open Awake again (Finder, Spotlight, Raycast or
+`open -a Awake`), or pick "Welcome…" in the menu. It shows each item's status, updated while it is open:
+
+| Item | What you can do |
+| --- | --- |
+| Menu-bar icon | When hidden: "Move Icon Right" (behind the notch only) and "Open Menu Bar Settings". |
+| Lid-closed permission | When missing: the sudoers rule, a "Copy" button and `dots apply --with-sudo`. |
+| Start at login | Switch. |
+| Keep awake with lid closed | Switch, unavailable until the lid-closed permission is installed. |
+| Battery threshold | Off, 10%, 20%, 30% or 50%. |
+
+## Icon not showing?
+
+Awake also opens the welcome window by itself when, a few seconds after launch, its icon is not on screen.
+
+- **The menu bar is full and the cup is behind the notch.** macOS draws no icons left of the notch, even when there
+  is free space there. Click "Move Icon Right", which pushes another icon off instead, or turn off other items in
+  Menu Bar settings.
+- **macOS is hiding the icon.** Click "Open Menu Bar Settings" and turn on Awake under Menu Bar › Allow in the Menu
+  Bar (macOS 26).
+
+If your menu bar hides itself, the cup shows when you move the pointer to the top of the screen.
+
+To see what Awake found:
+
+```sh
+log show --last 10m --predicate 'process == "Awake" && subsystem == "com.ofirgall.awake"'
+```
+
 ## Use
 
 - Left-click the cup: start or stop, for the default duration.
